@@ -10,7 +10,8 @@ As informações abaixo foram inferidas do código-fonte:
 
 - Java 17 ou superior (uso de `record`, text blocks e `Stream.toList()`)
 - Spring Boot com Spring Web, Spring Security, Spring Data JPA, Spring Mail e Bean Validation
-- JWT com a biblioteca `com.auth0:java-jwt` (HMAC256)
+- JWT com a biblioteca `com.auth0:java-jwt` (HMAC256), transportado em cookie HttpOnly (`zelia_session`) ou no header `Authorization`
+- CORS configurado para aceitar credenciais (cookies) das origens do front-end
 - BCrypt para hash de senhas
 - MySQL com migrações Flyway
 - Lombok
@@ -28,8 +29,10 @@ src/main/java/com/zelia/agenda/
 │   ├── schoolClass/  # SchoolClass, DTOs
 │   └── agenda/       # Agenda, Period, ClassTime, DTOs
 ├── infra/
-│   ├── security/     # SecurityConfiguration, TokenService (JWT)
-│   ├── filters/      # JwtFilter
+│   ├── cors/         # CorsConfig
+│   ├── security/     # SecurityConfiguration
+│   │   └── jwt/      # TokenService (JWT), AuthCookieService (cookie de sessão)
+│   ├── filters/      # JwtFilter, FilterConfig
 │   └── ratelimit/    # RateLimiter
 └── exceptions/       # GlobalExceptionHandler e exceções de negócio
 src/main/resources/
@@ -64,7 +67,13 @@ A aplicação não sobe sem estas variáveis:
 | `EMAIL_USERNAME` | Conta usada para enviar e-mails (SMTP do Gmail, porta 587 com STARTTLS)  |
 | `EMAIL_PASSWORD` | Senha da conta de e-mail (no Gmail, use uma senha de app)                |
 
-Opcionalmente, `SHOW_SQL=true` mostra as queries SQL no log.
+### Variáveis opcionais
+
+| Variável                 | Padrão                    | Descrição                                                                                     |
+|--------------------------|---------------------------|-----------------------------------------------------------------------------------------------|
+| `APP_COOKIE_SECURE`      | `false` (no `application.properties`) | Define o atributo `Secure` do cookie de sessão. Use `true` em produção, com HTTPS |
+| `APP_CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Origens do front-end autorizadas a chamar a API com credenciais. Aceita lista separada por vírgula |
+| `SHOW_SQL`               | `false`                   | Mostra as queries SQL no log                                                                  |
 
 ### Administrador inicial
 
@@ -80,17 +89,17 @@ A API fica disponível em `http://localhost:8080`.
 
 ## Autenticação
 
-A API usa JWT no header `Authorization`.
+A autenticação é feita por um JWT guardado em cookie de sessão. No login, o token não vai no corpo da resposta: ele é enviado no header `Set-Cookie`, no cookie `zelia_session` (HttpOnly, SameSite=Lax, Path=`/`, com validade de 2 horas).
 
-1. Faça login em `POST /auth/login`. A resposta traz o token:
+1. Faça login em `POST /auth/login`. A resposta é `204 No Content` com o cookie:
 
-```json
-{
-  "token": "eyJhbGciOiJIUzI1NiJ9..."
-}
+```http
+Set-Cookie: zelia_session=eyJhbGciOiJIUzI1NiJ9...; Max-Age=7200; Path=/; HttpOnly; SameSite=Lax
 ```
 
-2. Envie o token em todas as rotas protegidas:
+Como o cookie é HttpOnly, o JavaScript do front-end não consegue lê-lo. O front deve enviar as requisições com credenciais (por exemplo, `fetch(url, { credentials: "include" })`), e a origem do front precisa estar em `app.cors.allowed-origins`.
+
+2. Em clientes sem cookie (scripts, Insomnia), envie o token no header `Authorization`. Para obter o valor, copie o `zelia_session` do header `Set-Cookie` da resposta do login:
 
 ```http
 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
@@ -99,8 +108,9 @@ Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
 Pontos importantes:
 
 - O token expira em **2 horas**.
-- O token é invalidado quando a conta é desativada, a senha é redefinida, o papel ou o e-mail do usuário é alterado, ou quando o usuário faz logout (`POST /auth/logout`).
+- O token é invalidado quando a conta é desativada, a senha é redefinida, o papel ou o e-mail do usuário é alterado, ou quando o usuário faz logout (`POST /auth/logout`). O logout também remove o cookie.
 - Papel e status são sempre lidos do banco a cada requisição, e não do token.
+- Sem um token válido em rota protegida, a resposta é `401` com a mensagem `Sessão inválida ou expirada.`
 
 ## Perfis e permissões
 
@@ -108,21 +118,23 @@ Existem três tipos de usuário (`userType`): `ADMIN`, `SECRETARIO` e `PROFESSOR
 
 | Ação                                              | ADMIN | SECRETARIO | PROFESSOR |
 |---------------------------------------------------|:-----:|:----------:|:---------:|
-| Criar, editar e buscar qualquer usuário           |   ✅   |     —      |     —     |
+| Criar e editar usuários                           |   ✅   |     —      |     —     |
+| Buscar qualquer usuário                           |   ✅   |     ✅      |     —     |
 | Listar usuários, desativar e reativar             |   ✅   |     ✅      |     —     |
 | Ver os próprios dados de usuário                  |   ✅   |     ✅      |     ✅     |
-| Criar, listar e excluir turmas                    |   ✅   |     ✅      |     —     |
+| Listar turmas                                     |   ✅   |     ✅      |     ✅     |
+| Criar e excluir turmas                            |   ✅   |     ✅      |     —     |
 | Criar e consultar agendamentos                    |   ✅   |     ✅      |     ✅     |
-| Editar e excluir agendamentos                     | ✅ (todos) | ✅ (próprios) | ✅ (próprios) |
+| Editar e excluir agendamentos                     | ✅ (todos) | ✅ (todos) | ✅ (próprios) |
 
 ## Endpoints
 
 ### Autenticação
 
-| Método | Rota           | Acesso        | Sucesso | Descrição                       |
-|--------|----------------|---------------|---------|---------------------------------|
-| POST   | `/auth/login`  | Público       | 200     | Autentica e retorna o token     |
-| POST   | `/auth/logout` | Autenticado   | 204     | Invalida todos os tokens do usuário |
+| Método | Rota           | Acesso        | Sucesso | Descrição                                                        |
+|--------|----------------|---------------|---------|------------------------------------------------------------------|
+| POST   | `/auth/login`  | Público       | 204     | Autentica e envia o cookie `zelia_session`                       |
+| POST   | `/auth/logout` | Autenticado   | 204     | Invalida todos os tokens do usuário e remove o cookie            |
 
 ### Usuários
 
@@ -130,6 +142,7 @@ Existem três tipos de usuário (`userType`): `ADMIN`, `SECRETARIO` e `PROFESSOR
 |--------|-----------------------------|------------------------------|---------|----------------------------------------------------|
 | POST   | `/user`                     | ADMIN                        | 201     | Cria um usuário                                    |
 | GET    | `/user`                     | ADMIN, SECRETARIO            | 200     | Lista apenas os usuários ativos                    |
+| GET    | `/user/me`                  | Autenticado                  | 200     | Retorna os dados do usuário logado                 |
 | GET    | `/user/{id}`                | ADMIN, SECRETARIO ou o próprio | 200   | Busca um usuário                                   |
 | PUT    | `/user/{id}`                | ADMIN                        | 200     | Atualiza nome, e-mail e tipo                       |
 | DELETE | `/user/{id}`                | ADMIN, SECRETARIO            | 200     | Desativa o usuário (não exclui) e retorna os dados |
@@ -150,10 +163,11 @@ Existem três tipos de usuário (`userType`): `ADMIN`, `SECRETARIO` e `PROFESSOR
 | Método | Rota             | Acesso                    | Sucesso | Descrição                                  |
 |--------|------------------|---------------------------|---------|--------------------------------------------|
 | POST   | `/agenda`        | Autenticado               | 201     | Cria um agendamento para o usuário logado  |
-| POST   | `/agenda/list`   | Autenticado               | 200     | Lista os agendamentos de um dia            |
+| POST   | `/agenda/list`   | Autenticado               | 200     | Lista os agendamentos de um dia (de todos os usuários) |
+| POST   | `/agenda/list/me`| Autenticado               | 200     | Lista os agendamentos do usuário logado em um dia      |
 | GET    | `/agenda/{id}`   | Autenticado               | 200     | Busca um agendamento                       |
-| PUT    | `/agenda/{id}`   | Dono do registro ou ADMIN | 200     | Atualiza um agendamento                    |
-| DELETE | `/agenda/{id}`   | Dono do registro ou ADMIN | 204     | Remove um agendamento                      |
+| PUT    | `/agenda/{id}`   | ADMIN, SECRETARIO ou o dono do registro | 200 | Atualiza um agendamento          |
+| DELETE | `/agenda/{id}`   | ADMIN, SECRETARIO ou o dono do registro | 204 | Remove um agendamento            |
 
 ## Exemplos de requisição
 
@@ -169,6 +183,14 @@ Os exemplos seguem as validações do código. Substitua os valores entre `< >`.
   "password": "<senha>"
 }
 ```
+
+Resposta: `204 No Content`, com o cabeçalho `Set-Cookie: zelia_session=...` (veja a seção [Autenticação](#autenticação)).
+
+### Dados do usuário logado
+
+`GET /user/me`
+
+Sem corpo. A identificação vem do cookie de sessão ou do header `Authorization`.
 
 ### Criar usuário
 
@@ -241,9 +263,11 @@ A turma é salva com o nome `8° I`. Esse nome precisa ser único.
   "observation": "Prova de matemática",
   "period": "MATUTINO",
   "classTime": "AULA_1",
-  "date": "2026-11-18"
+  "date": "2027-03-10"
 }
 ```
+
+A data não pode ser anterior à data atual. Caso contrário, a resposta é `400`.
 
 Resposta (201):
 
@@ -255,7 +279,7 @@ Resposta (201):
   "observation": "Prova de matemática",
   "period": "MATUTINO",
   "classTime": "AULA_1",
-  "date": "2026-11-18"
+  "date": "2027-03-10"
 }
 ```
 
@@ -271,7 +295,7 @@ Usa o mesmo corpo do `POST /agenda`.
 
 ```json
 {
-  "date": "2026-11-18"
+  "date": "2027-03-10"
 }
 ```
 
@@ -283,6 +307,8 @@ Resposta (200). Os agendamentos são separados por período. Tudo que não é `M
   "vespertino": []
 }
 ```
+
+`POST /agenda/list/me` aceita o mesmo corpo e retorna apenas os agendamentos do usuário logado, no mesmo formato.
 
 ## Valores aceitos
 
@@ -296,6 +322,7 @@ Resposta (200). Os agendamentos são separados por período. Tudo que não é `M
 ## Regras de negócio
 
 - **Horário único:** um período, aula e data só pode ter um agendamento, considerando todas as turmas. Essa regra também existe como constraint no banco (`uk_agenda_period_class_time_date`).
+- **Data passada:** não é possível criar um agendamento em data anterior à atual.
 - **Turma com agendamentos não pode ser excluída** (409).
 - **Nome da turma é único** e é montado como `{year}° {number}`.
 - **Usuário não pode desativar a própria conta.**
@@ -313,8 +340,8 @@ Os erros seguem este formato:
 ```json
 {
   "status": 409,
-  "mensagem": "Já existe um agendamento para o período MATUTINO, horário de aula AULA_1 na data 2026-11-18",
-  "timestamp": "2026-11-17T12:00:00Z"
+  "mensagem": "Já existe um agendamento para o período MATUTINO, horário de aula AULA_1 na data 2027-03-10",
+  "timestamp": "2026-12-03T12:00:00Z"
 }
 ```
 
@@ -322,7 +349,7 @@ Exceção: a falha de login retorna o texto simples `Email ou Senha invalidos`, 
 
 | Status | Quando acontece                                                                 |
 |--------|---------------------------------------------------------------------------------|
-| 400    | Validação de campos, senha fora da política ou token de recuperação inválido/expirado |
+| 400    | Validação de campos, senha fora da política, data passada, token de recuperação inválido/expirado |
 | 401    | Token ausente, inválido, expirado ou revogado                                   |
 | 403    | Usuário autenticado sem permissão para a ação                                   |
 | 404    | Usuário, turma ou agendamento não encontrado                                    |
@@ -347,7 +374,9 @@ O arquivo `Zelia_Agenda.yaml` contém as requisições de exemplo.
 2. Vá em **Application > Import** (ou **Import/Export > Import Data**).
 3. Selecione o arquivo `Zelia_Agenda.yaml`.
 
-As URLs apontam para `http://localhost:8080`. Crie uma variável de ambiente `base_url` e use `{{ base_url }}` nas rotas para trocar de ambiente com facilidade. Depois do login, copie o token para o campo de autenticação Bearer.
+As URLs apontam para `http://localhost:8080`. Crie uma variável de ambiente `base_url` e use `{{ base_url }}` nas rotas para trocar de ambiente com facilidade.
+
+Depois do login, o Insomnia guarda o cookie `zelia_session` e o envia nas próximas requisições. Se preferir usar o header Bearer, copie o valor do `zelia_session` do header `Set-Cookie` da resposta e cole no campo de autenticação Bearer.
 
 ## Testes
 
@@ -368,12 +397,12 @@ Os testes ficam em `src/test/java`, com a mesma estrutura de pacotes do código 
 | Área | Arquivo | O que valida |
 |------|---------|--------------|
 | Serviço de usuários | `UserServiceTest` | criação, atualização, desativação, último admin, recuperação de senha e expiração do token |
-| Serviço de agenda | `AgendaServiceTest` | horário ocupado, permissão de dono ou admin, lista separada por período |
+| Serviço de agenda | `AgendaServiceTest` | horário ocupado, data passada, permissão de dono, ADMIN ou SECRETARIO, lista separada por período |
 | Serviço de turmas | `SchoolClassServiceTest` | formato do nome, duplicatas, exclusão com agendamentos vinculados |
 | E-mail | `EmailServiceTest` | link de recuperação, escape de HTML, falha de SMTP sem propagar erro |
-| Login | `AuthControllerTest` | login válido e inválido, conta inativa, limite de tentativas |
+| Login | `AuthControllerTest` | login válido e inválido, conta inativa, limite de tentativas, cookie `zelia_session` |
 | JWT | `TokenServiceTest` | claims, expiração de 2 horas, tokens forjados ou de outro emissor |
-| Filtro de autenticação | `JwtFilterTest` | sessão invalidada por desativação ou troca de versão |
+| Filtro de autenticação | `JwtFilterTest` | leitura do cookie e do header Bearer, sessão invalidada por desativação ou troca de versão |
 | Validação dos DTOs | `DtoValidationTest` | regras do Bean Validation |
 | Política de senha | `PasswordPolicyTest` | limite de 8 a 72 bytes em UTF-8 |
 | Admin inicial | `AdminInitializerTest` | criação do admin e aviso de senha padrão |
@@ -398,3 +427,5 @@ mvn test -Dtest='!AgendaApplicationTests'
 - Não versione credenciais, segredos JWT, senhas de e-mail nem tokens de recuperação. Use variáveis de ambiente.
 - Não compartilhe tokens JWT. Um token válido dá acesso à conta até expirar ou ser revogado.
 - Use HTTPS em produção. O `APP_BASE_URL` e a API devem ser servidos por TLS.
+- Em produção, defina `APP_COOKIE_SECURE=true`. O `application.properties` vem com `app.cookie.secure=false` para desenvolvimento local em HTTP, e um cookie sem `Secure` pode trafegar em conexões sem TLS.
+- Restrinja `APP_CORS_ALLOWED_ORIGINS` às origens reais do front-end. Como a API aceita credenciais, não use curingas nem origens desconhecidas.
