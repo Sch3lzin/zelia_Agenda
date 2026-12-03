@@ -13,7 +13,9 @@ import com.zelia.agenda.domain.schoolClass.SchoolClassRepository;
 import com.zelia.agenda.domain.user.User;
 import com.zelia.agenda.domain.user.UserRepository;
 import com.zelia.agenda.exceptions.AgendaAlreadyExistsException;
+import com.zelia.agenda.exceptions.InvalidDateException;
 import jakarta.persistence.EntityNotFoundException;
+import jakarta.validation.Valid;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
@@ -57,7 +59,27 @@ public class AgendaService {
         return new AgendaResponseList(agendaMatutino, agendaVespertina);
     }
 
+    public AgendaResponseList getListAgendaDayMe(Long userId, @Valid GetListDayDTO dto) {
+        List<Agenda> agendas = agendaRepository.findByUserIdAndDate(userId, dto.date());
+
+        List<AgendaResponse> agendaMatutino = agendas.stream()
+                .filter(a -> a.getPeriod() == Period.MATUTINO)
+                .map(AgendaResponse::from)
+                .collect(Collectors.toList());
+
+        List<AgendaResponse> agendaVespertina = agendas.stream()
+                .filter(a -> a.getPeriod() != Period.MATUTINO)
+                .map(AgendaResponse::from)
+                .collect(Collectors.toList());
+
+        return new AgendaResponseList(agendaMatutino, agendaVespertina);
+    }
+
     public Agenda createAgenda(Long id, CreateAgendaDTO dto) {
+        if (dto.date().isBefore(LocalDate.now())) {
+            throw new InvalidDateException("Não é possível agendar em uma data passada.");
+        }
+
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("Usuario não encontrado: " + id));
 
@@ -92,9 +114,12 @@ public class AgendaService {
         boolean isAdmin = authentication.getAuthorities().stream()
                 .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
 
+        boolean isSecretario = authentication.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_SECRETARIO"));
+
         boolean isOwner = agenda.getUser().getId().equals(userId);
 
-        if (!isOwner && !isAdmin) {
+        if (!isOwner && !isAdmin && !isSecretario) {
             throw new AccessDeniedException("Você não tem permissão para atualizar esta agenda.");
         }
 
@@ -124,9 +149,12 @@ public class AgendaService {
         boolean isAdmin = authentication.getAuthorities().stream()
                 .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
 
+        boolean isSecretario = authentication.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_SECRETARIO"));
+
         boolean isOwner = agenda.getUser().getId().equals(userId);
 
-        if (!isOwner && !isAdmin) {
+        if (!isOwner && !isAdmin && !isSecretario) {
             throw new AccessDeniedException("Você não tem permissão para deletar esta agenda.");
         }
 
@@ -137,4 +165,5 @@ public class AgendaService {
         return "Já existe um agendamento para o período " + period +
                 ", horário de aula " + classTime + " na data " + date;
     }
+
 }

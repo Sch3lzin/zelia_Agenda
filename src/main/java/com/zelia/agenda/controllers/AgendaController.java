@@ -35,6 +35,12 @@ public class AgendaController {
         return ResponseEntity.ok(agendaResponseList);
     }
 
+    @PostMapping("/list/me")
+    public ResponseEntity<AgendaResponseList> getListAgendaMe(@AuthenticationPrincipal Long userId, @RequestBody @Valid GetListDayDTO dto) {
+        AgendaResponseList agendaResponseList = agendaService.getListAgendaDayMe(userId, dto);
+        return ResponseEntity.ok(agendaResponseList);
+    }
+
     @PostMapping
     public ResponseEntity<AgendaResponse> createAgenda(@AuthenticationPrincipal Long userId, @RequestBody @Valid CreateAgendaDTO dto) {
         Agenda agenda = agendaService.createAgenda(userId, dto);

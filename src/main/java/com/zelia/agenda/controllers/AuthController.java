@@ -4,11 +4,12 @@ import com.zelia.agenda.domain.user.User;
 import com.zelia.agenda.domain.user.UserRepository;
 import com.zelia.agenda.domain.user.dto.LoginRequestDTO;
 import com.zelia.agenda.infra.ratelimit.RateLimiter;
-import com.zelia.agenda.infra.security.jwt.TokenResponse;
+import com.zelia.agenda.infra.security.jwt.AuthCookieService;
 import com.zelia.agenda.infra.security.jwt.TokenService;
 import com.zelia.agenda.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -34,6 +35,7 @@ public class AuthController {
     private final UserService userService;
     private final PasswordEncoder passwordEncoder;
     private final TokenService tokenService;
+    private final AuthCookieService authCookieService;
     private final RateLimiter rateLimiter;
 
     private final String dummyHash;
@@ -42,11 +44,13 @@ public class AuthController {
                           UserService userService,
                           PasswordEncoder passwordEncoder,
                           TokenService tokenService,
+                          AuthCookieService authCookieService,
                           RateLimiter rateLimiter) {
         this.userRepository = userRepository;
         this.userService = userService;
         this.passwordEncoder = passwordEncoder;
         this.tokenService = tokenService;
+        this.authCookieService = authCookieService;
         this.rateLimiter = rateLimiter;
         this.dummyHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
@@ -67,12 +71,19 @@ public class AuthController {
         }
 
         String token = tokenService.gerarToken(user.getId(), user.getTokenVersion());
-        return ResponseEntity.ok(new TokenResponse(token));
+
+        // O token vai só no cookie HttpOnly: o JavaScript do front não consegue lê-lo
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.SET_COOKIE, authCookieService.criar(token).toString())
+                .build();
     }
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(@AuthenticationPrincipal Long userId) {
         userService.logout(userId);
-        return ResponseEntity.noContent().build();
+
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.SET_COOKIE, authCookieService.limpar().toString())
+                .build();
     }
 }

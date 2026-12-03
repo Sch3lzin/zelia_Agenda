@@ -5,9 +5,11 @@ import com.auth0.jwt.interfaces.DecodedJWT;
 import com.zelia.agenda.domain.user.User;
 import com.zelia.agenda.domain.user.UserRepository;
 import com.zelia.agenda.exceptions.ErrorResponse;
+import com.zelia.agenda.infra.security.jwt.AuthCookieService;
 import com.zelia.agenda.infra.security.jwt.TokenService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
@@ -44,17 +46,18 @@ public class JwtFilter extends OncePerRequestFilter {
                                     @NonNull HttpServletResponse response,
                                     @NonNull FilterChain filterChain) throws ServletException, IOException {
 
-        String header = request.getHeader("Authorization");
+        String token = extrairToken(request);
 
-        if (header == null || !header.startsWith("Bearer ")) {
+        if (token == null) {
             filterChain.doFilter(request, response);
             return;
         }
 
         DecodedJWT jwt;
         try {
-            jwt = tokenService.validarToken(header.substring(7));
+            jwt = tokenService.validarToken(token);
         } catch (JWTVerificationException e) {
+            // Segue sem autenticação: a rota protegida responde 401 pelo entry point
             filterChain.doFilter(request, response);
             return;
         }
@@ -77,6 +80,25 @@ public class JwtFilter extends OncePerRequestFilter {
         SecurityContextHolder.getContext().setAuthentication(auth);
 
         filterChain.doFilter(request, response);
+    }
+
+    /** Lê o cookie de sessão; o header Authorization é só alternativa. */
+    private String extrairToken(HttpServletRequest request) {
+        Cookie[] cookies = request.getCookies();
+        if (cookies != null) {
+            for (Cookie cookie : cookies) {
+                if (AuthCookieService.NOME.equals(cookie.getName()) && !cookie.getValue().isBlank()) {
+                    return cookie.getValue();
+                }
+            }
+        }
+
+        String header = request.getHeader("Authorization");
+        if (header != null && header.startsWith("Bearer ")) {
+            return header.substring(7);
+        }
+
+        return null;
     }
 
     private void writeUnauthorized(HttpServletResponse response) throws IOException {

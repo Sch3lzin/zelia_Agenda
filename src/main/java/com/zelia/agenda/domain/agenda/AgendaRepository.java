@@ -15,4 +15,6 @@ public interface AgendaRepository extends JpaRepository<Agenda, Long> {
     boolean existsByPeriodAndClassTimeAndDateAndIdNot(@NotNull Period period, @NotNull ClassTime classTime, @NotNull LocalDate date, Long id);
 
     boolean existsBySchoolClassId(Long schoolClassId);
+
+    List<Agenda> findByUserIdAndDate(Long userId, LocalDate date);
 }
