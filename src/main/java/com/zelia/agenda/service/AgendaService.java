@@ -22,6 +22,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -76,8 +78,15 @@ public class AgendaService {
     }
 
     public Agenda createAgenda(Long id, CreateAgendaDTO dto) {
-        if (dto.date().isBefore(LocalDate.now())) {
+        LocalDate today = LocalDate.now();
+        LocalDate limit = LocalDate.now().plusWeeks(3);
+
+        if (dto.date().isBefore(today)) {
             throw new InvalidDateException("Não é possível agendar em uma data passada.");
+        }
+
+        if (dto.date().isAfter(limit)) {
+            throw new InvalidDateException("Não é possivel agendar em uma data futura à mais de 3 semanas");
         }
 
         User user = userRepository.findById(id)

@@ -13,6 +13,7 @@ import com.zelia.agenda.exceptions.InvalidTokenException;
 import com.zelia.agenda.exceptions.RegisteredEmailException;
 import com.zelia.agenda.exceptions.UserInactiveException;
 import jakarta.persistence.EntityNotFoundException;
+import org.apache.logging.log4j.simple.internal.SimpleProvider;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -45,6 +46,10 @@ public class UserService {
 
     public List<User> getAllUsers() {
         return userRepository.findByActiveTrue();
+    }
+
+    public List<User> getAllUsersInactive() {
+        return userRepository.findByActiveFalse();
     }
 
     public User getUser(Long id) {

@@ -13,8 +13,10 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -57,7 +59,7 @@ public class JwtFilter extends OncePerRequestFilter {
         try {
             jwt = tokenService.validarToken(token);
         } catch (JWTVerificationException e) {
-            // Segue sem autenticação: a rota protegida responde 401 pelo entry point
+            limparCookie(response);
             filterChain.doFilter(request, response);
             return;
         }
@@ -66,10 +68,9 @@ public class JwtFilter extends OncePerRequestFilter {
         Integer tokenVersion = jwt.getClaim("tv").asInt();
         User user = userId == null ? null : userRepository.findById(userId).orElse(null);
 
-        // Papel e status vêm do banco. O token deixa de valer se a conta foi desativada
-        // ou se a versão foi invalidada (troca de senha, logout, mudança de papel ou e-mail).
         if (user == null || !user.getActive() || tokenVersion == null || tokenVersion != user.getTokenVersion()) {
-            writeUnauthorized(response);
+            limparCookie(response);
+            filterChain.doFilter(request, response);
             return;
         }
 
@@ -80,6 +81,17 @@ public class JwtFilter extends OncePerRequestFilter {
         SecurityContextHolder.getContext().setAuthentication(auth);
 
         filterChain.doFilter(request, response);
+    }
+
+    private void limparCookie(HttpServletResponse response) {
+        ResponseCookie expirado = ResponseCookie.from(AuthCookieService.NOME, "")
+                .httpOnly(true)
+                .secure(true)      // igual ao cookie do login
+                .path("/")         // igual ao cookie do login
+                .sameSite("Lax")   // igual ao cookie do login
+                .maxAge(0)
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, expirado.toString());
     }
 
     /** Lê o cookie de sessão; o header Authorization é só alternativa. */
@@ -99,13 +111,5 @@ public class JwtFilter extends OncePerRequestFilter {
         }
 
         return null;
-    }
-
-    private void writeUnauthorized(HttpServletResponse response) throws IOException {
-        response.setStatus(HttpStatus.UNAUTHORIZED.value());
-        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setCharacterEncoding("UTF-8");
-        objectMapper.writeValue(response.getWriter(),
-                new ErrorResponse(HttpStatus.UNAUTHORIZED.value(), "Sessão inválida ou expirada.", Instant.now()));
     }
 }

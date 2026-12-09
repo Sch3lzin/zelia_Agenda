@@ -48,6 +48,17 @@ public class UserController {
         return ResponseEntity.ok(UserResponse.from(user));
     }
 
+    @PreAuthorize("hasRole('ADMIN')")
+    @GetMapping("/inactive")
+    public ResponseEntity<List<UserResponse>> getAllUsersInactive() {
+        List<UserResponse> users = userService.getAllUsersInactive()
+                .stream()
+                .map(UserResponse::from)
+                .toList();
+
+        return ResponseEntity.ok(users);
+    }
+
     @GetMapping("/me")
     public ResponseEntity<UserResponse> getMe(@AuthenticationPrincipal Long userId) {
         User user = userService.getUser(userId);

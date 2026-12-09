@@ -13,4 +13,6 @@ public interface UserRepository extends JpaRepository<User, Long> {
     List<User> findByActiveTrue();
 
     long countByUserTypeAndActiveTrue(UserType userType);
+
+    List<User> findByActiveFalse();
 }
